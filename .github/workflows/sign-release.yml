@@ -1,5 +1,5 @@
 #
-# Builds linux_amd64 + linux_arm64 against DuckDB v2.0.0, signs them with the RTI extension key
+# Builds linux_amd64 + linux_arm64 against DuckDB v2.0.1, signs them with the RTI extension key
 # (the `release` environment secret RTI_EXT_SIGNING_KEY), verifies every signature against the
 # committed public key, and on a v2.* tag attaches the signed assets plus .sha256 files to a release.
 #
@@ -25,7 +25,7 @@ concurrency:
 
 env:
   EXT: quack
-  DUCKDB_VERSION: v2.0.0
+  DUCKDB_VERSION: v2.0.1
   # sha256 of the DER SubjectPublicKeyInfo of .github/rti-public-key.pem. Rotating the key = change both.
   RTI_EXT_KEY_FPR: sha256:b22b85be0dc8793d2994f4ed271e2fbce80b6288d78dbf9d14e2f52342e920f4
 
@@ -35,11 +35,11 @@ jobs:
     permissions:
       contents: read
     # Pinned to the v2.0-cyanoptera branch head (a moving branch, not a tag); bump both together.
-    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@32100e613d23558024786a932622c08cea0a6299 # v2.0-cyanoptera
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@c551a048cc429f5bde586eef502d1f9de93816f7 # v2.0-cyanoptera, 2026-11-27
     with:
-      ci_tools_version: 32100e613d23558024786a932622c08cea0a6299
+      ci_tools_version: c551a048cc429f5bde586eef502d1f9de93816f7
       extension_name: quack
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       exclude_archs: 'linux_amd64_musl;linux_arm64_musl;osx_amd64;osx_arm64;wasm_eh;wasm_mvp;wasm_threads;windows_amd64;windows_amd64_mingw;windows_arm64'
       reduced_ci_mode: disabled
       artifact_postfix: '-rti'
