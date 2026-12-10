@@ -8,6 +8,7 @@ add_library(
   quack_fetch_collector.cpp
   quack_clear_cache.cpp
   quack_client.cpp
+  quack_exec.cpp
   quack_extension.cpp
   quack_fetch_ahead.cpp
   quack_http_server.cpp

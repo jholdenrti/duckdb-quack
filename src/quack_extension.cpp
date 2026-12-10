@@ -12,6 +12,7 @@
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/function/scalar_function.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "storage/quack_optimizer.hpp"
 
@@ -19,6 +20,7 @@
 #include "quack_active_connections.hpp"
 #include "quack_clear_cache.hpp"
 #include "quack_client.hpp"
+#include "quack_exec.hpp"
 #include "quack_extension.hpp"
 #include "quack_log.hpp"
 #include "quack_settings.hpp"
@@ -277,6 +279,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                   QuackConnectionIdFunc);
 	quack_connection_id.SetVolatile();
 	loader.RegisterFunction(quack_connection_id);
+
+	loader.RegisterFunction(QuackExecFunction::GetFunction());
 
 	loader.RegisterFunction(QuackScanFunction::GetFunction());
 	loader.RegisterFunction(QuackScanByNameFunction::GetFunction());

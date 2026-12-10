@@ -1,0 +1,266 @@
+# name: test/sql/quack_exec.test
+# description: quack_exec runs SQL on the server exactly once, at EXECUTE, in the caller's transaction
+# group: [sql]
+
+include test/template/quack_setup.test_template
+
+statement ok quack_db:quack_server_con
+create sequence seq start 1
+
+statement ok quack_db:quack_server_con
+create table kv(k VARCHAR PRIMARY KEY, v INTEGER, id BIGINT DEFAULT nextval('seq'), ts TIMESTAMPTZ)
+
+statement ok
+attach {server} as rpc (token 'asdf')
+
+# --- runs once, at execution ---
+
+query I
+select quack_exec('rpc', 'insert into kv(k, v, ts) values (''a'', 1, now())')
+----
+1
+
+query II quack_db:quack_server_con
+select k, v from kv
+----
+a	1
+
+# PREPARE and EXPLAIN do not run it
+statement ok
+PREPARE p_ins AS select quack_exec('rpc', 'insert into kv(k, v) values (''b'', 2)')
+
+statement ok
+EXPLAIN select quack_exec('rpc', 'insert into kv(k, v) values (''c'', 3)')
+
+query I quack_db:quack_server_con
+select count(*) from kv where k in ('b', 'c')
+----
+0
+
+query I
+EXECUTE p_ins
+----
+1
+
+query I quack_db:quack_server_con
+select count(*) from kv where k = 'b'
+----
+1
+
+# an outer statement DuckDB rebinds at EXECUTE (it contains now()) still runs the server SQL once
+statement ok
+PREPARE p_rebind AS select quack_exec('rpc', 'insert into kv(k, v, ts) values (''d'', 4, now())'), now() is not null
+
+query II
+EXECUTE p_rebind
+----
+1	true
+
+query I quack_db:quack_server_con
+select count(*) from kv where k = 'd'
+----
+1
+
+# the SQL string can itself be a prepared-statement parameter of the (local) outer statement
+statement ok
+PREPARE p_sql AS select quack_exec('rpc', $1)
+
+query I
+EXECUTE p_sql('insert into kv(k, v) values (''e'', 5)')
+----
+1
+
+# --- real upserts against the server's primary key ---
+
+query I
+select quack_exec('rpc', 'insert into kv(k, v) values (''a'', 10) on conflict (k) do update set v = excluded.v')
+----
+1
+
+query I
+select quack_exec('rpc', 'insert into kv(k, v) values (''a'', 99) on conflict do nothing')
+----
+0
+
+query II quack_db:quack_server_con
+select k, v from kv where k = 'a'
+----
+a	10
+
+# a primary-key violation is the server's error, and nothing is written
+statement error
+select quack_exec('rpc', 'insert into kv(k, v) values (''a'', 1)')
+----
+Duplicate key
+
+# server-side defaults and sequences apply
+query I quack_db:quack_server_con
+select count(*) = count(distinct id) and min(id) >= 1 from kv
+----
+true
+
+# row counts for UPDATE and DELETE; a query result that is not a count gives NULL
+query I
+select quack_exec('rpc', 'update kv set v = v + 1 where k in (''a'', ''b'')')
+----
+2
+
+query I
+select quack_exec('rpc', 'delete from kv where k = ''e''')
+----
+1
+
+query I
+select quack_exec('rpc', 'select k from kv')
+----
+NULL
+
+# --- the caller's transaction ---
+
+statement ok
+BEGIN
+
+query I
+select quack_exec('rpc', 'insert into kv(k, v) values (''tx'', 1)')
+----
+1
+
+# visible to the same transaction through the attached catalog
+query I
+select count(*) from rpc.kv where k = 'tx'
+----
+1
+
+statement ok
+ROLLBACK
+
+query I quack_db:quack_server_con
+select count(*) from kv where k = 'tx'
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+select quack_exec('rpc', 'insert into kv(k, v) values (''tx2'', 1)')
+
+statement ok
+select quack_exec('rpc', 'update kv set v = 2 where k = ''tx2''')
+
+statement ok
+COMMIT
+
+query II quack_db:quack_server_con
+select k, v from kv where k = 'tx2'
+----
+tx2	2
+
+# an error inside a transaction rolls back that transaction's earlier quack_exec writes
+statement ok
+BEGIN
+
+statement ok
+select quack_exec('rpc', 'insert into kv(k, v) values (''tx3'', 1)')
+
+statement error
+select quack_exec('rpc', 'insert into kv(k, v) values (''a'', 1)')
+----
+Duplicate key
+
+statement ok
+ROLLBACK
+
+query I quack_db:quack_server_con
+select count(*) from kv where k = 'tx3'
+----
+0
+
+# --- DDL refreshes our snapshot of the server's catalog ---
+
+# DDL has no row count (NULL); the server's catalog changed, so our snapshot of it is reloaded
+query I
+select quack_exec('rpc', 'create table made_by_exec(i INTEGER)')
+----
+NULL
+
+statement ok
+insert into rpc.made_by_exec values (1)
+
+query I
+select count(*) from rpc.made_by_exec
+----
+1
+
+# --- one call per input row, by design ---
+
+query I
+select sum(quack_exec('rpc', 'insert into kv(k, v) values (''r'' || (select count(*) from kv), 1)')) from range(3)
+----
+3
+
+query I quack_db:quack_server_con
+select count(*) from kv where k like 'r%'
+----
+3
+
+# --- the call must be used ---
+# DuckDB drops a projected column nothing reads, volatile or not, so a quack_exec whose result is unused never
+# runs. Select it (as the outermost result) - this pins that behaviour so a DuckDB change shows up here.
+statement ok
+select count(*) from (select quack_exec('rpc', 'create table pruned(i INTEGER)'))
+
+query I quack_db:quack_server_con
+select count(*) from duckdb_tables() where table_name = 'pruned'
+----
+0
+
+# --- argument errors ---
+
+statement error
+select quack_exec('rpc', NULL)
+----
+cannot be NULL
+
+statement error
+select quack_exec('no_such_catalog', 'select 1')
+----
+no_such_catalog
+
+statement ok
+detach rpc
+
+# --- with a connection pool, each transaction keeps its own server connection ---
+
+statement ok
+attach {server} as rpcp (token 'asdf', pool_size 4)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+select quack_exec('rpcp', 'insert into kv(k, v) values (''pool'', 1)')
+
+query I con1
+select count(*) from rpcp.kv where k = 'pool'
+----
+1
+
+# another client connection's transaction does not see the uncommitted write
+query I con2
+select count(*) from rpcp.kv where k = 'pool'
+----
+0
+
+statement ok con1
+COMMIT
+
+query I con2
+select count(*) from rpcp.kv where k = 'pool'
+----
+1
+
+statement ok
+detach rpcp
+
+include test/template/quack_teardown.test_template
