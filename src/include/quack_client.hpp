@@ -201,6 +201,8 @@ private:
 class HttpsQuackClient : public QuackClient {
 public:
 	static constexpr uint64_t HTTP_TIMEOUT_SECONDS = 86400;
+	//! Response bodies above this size are not left buffered in an idle http_client.
+	static constexpr idx_t MAX_RETAINED_RESPONSE_SIZE = 1024 * 1024;
 
 	HttpsQuackClient(DatabaseInstance &db, const QuackUri &uri_p);
 	~HttpsQuackClient() override;

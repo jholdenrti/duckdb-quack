@@ -1,0 +1,60 @@
+# name: test/sql/client_response_buffer.test
+# description: a cached client drops the buffer of a large response but keeps its HTTP connection
+# group: [sql]
+
+include test/template/quack_setup.test_template
+
+statement ok quack_db:quack_server_con
+create table big as select i, repeat('x', 1000) || i as s from range(20000) t(i);
+
+statement ok
+attach {server} as p (token 'asdf')
+
+statement ok
+CALL enable_logging('HTTPFSInfo');
+
+# a small response leaves the client alone
+query I
+from quack_query_by_name('p', 'select 42')
+----
+42
+
+query I
+select count(*) from duckdb_logs where type = 'HTTPFSInfo' and message like '%connection_cache_hit%'
+----
+0
+
+# connection_cache_hit is httpfs re-initializing an existing client on its open connection: this is what
+# frees the response body
+query II
+select count(*), sum(length(s)) from quack_query_by_name('p', 'from big')
+----
+20000	20088890
+
+query I
+select count(*) > 0 from duckdb_logs where type = 'HTTPFSInfo' and message like '%connection_cache_hit%'
+----
+true
+
+# the re-initialized clients still work, for small and large responses
+loop i 0 5
+
+query II
+select count(*), sum(length(s)) from quack_query_by_name('p', 'from big')
+----
+20000	20088890
+
+query I
+from quack_query_by_name('p', 'select 42')
+----
+42
+
+endloop
+
+statement ok
+CALL disable_logging();
+
+statement ok
+detach p
+
+include test/template/quack_teardown.test_template

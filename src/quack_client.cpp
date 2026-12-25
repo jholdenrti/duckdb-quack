@@ -141,6 +141,17 @@ string HttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
 		string error = response ? response->GetError() : "no response";
 		throw IOException("Failed to send message: %s", error);
 	}
+	if (post_request.buffer_out.size() > MAX_RETAINED_RESPONSE_SIZE) {
+		// httpfs' curl client keeps the last response body until its next request, and this client can sit idle
+		// in the connection's cache for as long as the attachment lives. Re-initializing drops that buffer but
+		// keeps the curl handle, and with it the open connection.
+		try {
+			http_client->Initialize(*http_params);
+		} catch (...) {
+			// the request itself succeeded - reconnect on the next one instead of failing it
+			http_client.reset();
+		}
+	}
 	return std::move(post_request.buffer_out);
 }
 
