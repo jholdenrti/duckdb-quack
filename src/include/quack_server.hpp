@@ -182,6 +182,8 @@ protected:
 	                                         optional_ptr<QuackRequestLogRecord> record);
 	//! Drops caches idle past quack_result_ttl
 	void SweepExpiredCaches(DatabaseInstance &db);
+	//! Drops connections whose lease expired, so a dead client's transaction does not wait for its next message
+	void SweepExpiredLeases();
 	//! Give `connection` its expiry-queue slot when its cache is created; caller must hold connection.lock.
 	void RegisterCacheForExpiry(QuackConnection &connection);
 	unique_ptr<QuackMessage> HandleMessageInternal(DatabaseInstance &db, QuackMessage &received_message,
@@ -197,6 +199,8 @@ protected:
 	//! Min-heap of the expiry-queue slots, at most one per connection with a cache
 	mutex cache_expiry_mutex;
 	std::priority_queue<CacheExpiryEntry, vector<CacheExpiryEntry>, CacheExpiresLater> cache_expiry_queue;
+	//! steady_clock ticks of the last lease sweep
+	atomic<int64_t> last_lease_sweep {0};
 
 	QuackUri uri;
 	string ssl_fingerprint;

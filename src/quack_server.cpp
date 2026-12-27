@@ -244,6 +244,38 @@ bool QuackServer::RenewConnectionLease(const string &connection_id, const shared
 	return false;
 }
 
+void QuackServer::SweepExpiredLeases() {
+	// Leases count whole seconds, so sweeping more than once a second finds nothing new
+	auto now = steady_clock::now();
+	int64_t now_ticks = now.time_since_epoch().count();
+	auto last = last_lease_sweep.load(std::memory_order_relaxed);
+	if (now_ticks - last < duration_cast<steady_clock::duration>(std::chrono::seconds(1)).count() ||
+	    !last_lease_sweep.compare_exchange_strong(last, now_ticks, std::memory_order_relaxed)) {
+		return;
+	}
+	vector<shared_ptr<QuackConnection>> expired;
+	{
+		std::lock_guard<std::mutex> guard(active_connections_mutex);
+		for (auto entry = active_connections.begin(); entry != active_connections.end();) {
+			auto &connection = *entry->second;
+			bool lease_expired;
+			{
+				annotated_lock_guard<annotated_mutex> lease_guard(connection.lease_lock);
+				lease_expired = connection.LeaseExpiredLocked(now);
+			}
+			if (lease_expired) {
+				expired.push_back(std::move(entry->second));
+				entry = active_connections.erase(entry);
+			} else {
+				++entry;
+			}
+		}
+	}
+	for (auto &connection : expired) {
+		CleanupExpiredConnection(*connection);
+	}
+}
+
 void QuackServer::DestroyCachesDetached(vector<unique_ptr<QuackResultCache>> doomed) {
 	if (doomed.empty()) {
 		return;
@@ -612,6 +644,7 @@ unique_ptr<QuackMessage> QuackServer::DispatchMessage(DatabaseInstance &db, Memo
 	}
 
 	SweepExpiredCaches(db);
+	SweepExpiredLeases();
 
 	// now deserialize the actual message, and any raw chunk blob that follows it
 	auto received_message = QuackMessage::DeserializeMessage(deserializer, header);
